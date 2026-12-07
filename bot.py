@@ -66,7 +66,7 @@ PROACTIVE_INSTRUCTION = env("PROACTIVE_INSTRUCTION", DEFAULT_PROACTIVE_INSTRUCTI
 # HẰNG SỐ HỆ THỐNG
 # ============================================================
 NVIDIA_URL = "https://integrate.api.nvidia.com/v1/chat/completions"
-NVIDIA_MODEL = env("NVIDIA_MODEL", "z-ai/glm-5.3-flash")
+NVIDIA_MODEL = env("NVIDIA_MODEL", "moonshotai/kimi-k3.1-pro")
 NVIDIA_REASONING_EFFORT = env("NVIDIA_REASONING_EFFORT", "low")   # low / high / max (mặc định của model là max); để trống = không gửi
 GH_API = "https://api.github.com"
 STATE_FILE = env("STATE_FILE", "state.json")   # Tên file lưu bộ nhớ; 2 bot dùng chung repo dữ liệu thì mỗi bot một tên
