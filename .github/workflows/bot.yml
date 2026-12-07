@@ -27,7 +27,9 @@ jobs:
       # Toàn bộ khóa bí mật + nội dung nhân vật lấy từ Settings > Secrets (repo public không lộ gì)
       TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
       CHAT_ID: ${{ secrets.CHAT_ID }}
-      DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
+      NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}   # Lấy từ build.nvidia.com (bắt đầu bằng nvapi-)
+      NVIDIA_MODEL: "z-ai/glm-5.3-flash"
+      NVIDIA_REASONING_EFFORT: "low"   # low / high / max: càng thấp trả lời càng nhanh
       STATE_REPO: ${{ secrets.STATE_REPO }}
       STATE_REPO_TOKEN: ${{ secrets.STATE_REPO_TOKEN }}
       STATE_FILE: ${{ secrets.STATE_FILE }}   # Tùy chọn: để trống thì dùng state.json
