@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-bot.py - Linh Bot (chat DeepSeek + voice + ảnh qua OpenRouter) chạy trên GitHub Actions (Long Polling).
+bot.py - Linh Bot (chat NVIDIA NIM + voice + ảnh qua OpenRouter) chạy trên GitHub Actions (Long Polling).
 
 Khác bản chạy trên laptop:
 - Mọi khóa bí mật và nội dung nhân vật đọc từ GitHub Secrets (repo public không lộ gì).
@@ -40,7 +40,7 @@ def env(name, default=""):
 
 TELEGRAM_BOT_TOKEN = env("TELEGRAM_BOT_TOKEN")
 CHAT_ID = env("CHAT_ID")
-DEEPSEEK_API_KEY = env("DEEPSEEK_API_KEY")
+NVIDIA_API_KEY = env("NVIDIA_API_KEY")
 STATE_REPO = env("STATE_REPO")                  # Dạng "ten-github/linh-bot-data" (repo RIÊNG TƯ)
 STATE_REPO_TOKEN = env("STATE_REPO_TOKEN")      # Token quyền Contents: Read and write cho repo đó
 
@@ -65,22 +65,23 @@ PROACTIVE_INSTRUCTION = env("PROACTIVE_INSTRUCTION", DEFAULT_PROACTIVE_INSTRUCTI
 # ============================================================
 # HẰNG SỐ HỆ THỐNG
 # ============================================================
-DEEPSEEK_URL = "https://api.deepseek.com/chat/completions"
-DEEPSEEK_MODEL = env("DEEPSEEK_MODEL", "deepseek-flash")   # "deepseek-chat" đã bị ngừng từ 24/07/2026
+NVIDIA_URL = "https://integrate.api.nvidia.com/v1/chat/completions"
+NVIDIA_MODEL = env("NVIDIA_MODEL", "z-ai/glm-5.3-flash")
+NVIDIA_REASONING_EFFORT = env("NVIDIA_REASONING_EFFORT", "low")   # low / high / max (mặc định của model là max); để trống = không gửi
 GH_API = "https://api.github.com"
 STATE_FILE = env("STATE_FILE", "state.json")   # Tên file lưu bộ nhớ; 2 bot dùng chung repo dữ liệu thì mỗi bot một tên
 
 MEMORY_WINDOW = 14           # Số tin gần nhất gửi kèm làm ngữ cảnh mỗi lần gọi API
-MAX_STORED_MESSAGES = 60000     # Chỉ cần lưu hơn 14 tin một chút -> mỗi lần lưu rất nhẹ
+MAX_STORED_MESSAGES = 60     # Chỉ cần lưu hơn 14 tin một chút -> mỗi lần lưu rất nhẹ
 POLL_TIMEOUT = 20            # Long Polling: Telegram giữ kết nối tối đa 20s nếu chưa có tin mới
 RETRY_DELAY = 5              # Giây chờ khi lỗi mạng / lỗi API trước khi thử lại
 MAX_RETRY_PER_UPDATE = 3     # Một tin nhắn lỗi tối đa 3 lần thì bỏ qua
 
 # --- Tính năng Linh chủ động nhắn trước khi chủ nhân im lặng ---
 PROACTIVE_ENABLED = True
-PROACTIVE_MIN_IDLE = 4 * 3600
-PROACTIVE_MAX_IDLE = 6 * 3600
-MAX_UNANSWERED_PROACTIVE = 20000     # Nhắn trước tối đa 2 tin liên tiếp nếu chưa được trả lời
+PROACTIVE_MIN_IDLE = 2 * 3600
+PROACTIVE_MAX_IDLE = 3 * 3600
+MAX_UNANSWERED_PROACTIVE = 2     # Nhắn trước tối đa 2 tin liên tiếp nếu chưa được trả lời
 QUIET_START_HOUR = 0             # Không nhắn trước từ 0h...
 QUIET_END_HOUR = 7               # ...đến 7h sáng (theo TZ_OFFSET_HOURS)
 PROACTIVE_RETRY_DELAY = 60
@@ -100,6 +101,7 @@ TTS_URL = "https://openrouter.ai/api/v1/audio/speech"
 IMAGE_MODEL = env("IMAGE_MODEL", "recraft/recraft-v4.1-flash-v2:free")
 TTS_MODEL = env("TTS_MODEL", "heygen/heygen-voice-1-turbo:free")   # Bản free ngừng ngày 30/11/2026
 TTS_VOICE = env("TTS_VOICE", "nadine")
+NVIDIA_MAX_TOKENS = max(512, env_int("NVIDIA_MAX_TOKENS", 2048))   # Gồm cả token suy nghĩ của model
 TTS_SAMPLE_RATE = env_int("TTS_SAMPLE_RATE", 44100)   # HeyGen Voice Turbo trả PCM 44.1 kHz, mono, 16-bit
 IMAGE_ENABLED = env("IMAGE_ENABLED", "1") != "0"
 VOICE_ENABLED = env("VOICE_ENABLED", "1") != "0"
@@ -118,7 +120,7 @@ class RedactFormatter(logging.Formatter):
 
     def format(self, record):
         text = super().format(record)
-        for secret in (TELEGRAM_BOT_TOKEN, DEEPSEEK_API_KEY, STATE_REPO_TOKEN, OPENROUTER_API_KEY):
+        for secret in (TELEGRAM_BOT_TOKEN, NVIDIA_API_KEY, STATE_REPO_TOKEN, OPENROUTER_API_KEY):
             if secret:
                 text = text.replace(secret, "***")
         return text
@@ -297,12 +299,12 @@ def send_typing(chat_id):
 
 
 # ============================================================
-# DEEPSEEK API
+# NVIDIA NIM API (model GLM-5.3-Flash)
 # ============================================================
 # Các mẫu nhận diện câu trả lời "vô nghĩa" do model sinh lỗi
 CJK_PATTERN = re.compile(r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af]")  # chữ Trung/Nhật/Hàn
 REPEAT_CHAR_PATTERN = re.compile(r"(.)\1{14,}")   # 1 ký tự lặp liên tiếp từ 15 lần
-LEAK_MARKERS = ("[Nhắc Linh", "[Tình huống", "[BỐI CẢNH")      # model lỡ đọc lại chỉ dẫn nội bộ
+LEAK_MARKERS = ("[Nhắc Linh", "[Tình huống", "[BỐI CẢNH", "<think>", "</think>")      # model lỡ đọc lại chỉ dẫn nội bộ
 VI_CHARS = set("àáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđ")
 
 
@@ -341,8 +343,12 @@ def trim_incomplete(text):
     return text
 
 
-def check_deepseek_response(resp):
-    """Nếu DeepSeek trả lỗi HTTP thì ghi rõ lý do (vd: Model Not Exist, Content Exists Risk) rồi ném lỗi."""
+THINK_BLOCK = re.compile(r"<think>.*?</think>", re.S | re.I)   # Phòng model lỡ in phần suy nghĩ vào nội dung
+nim_state = {"send_effort": True}   # Tự tắt nếu endpoint từ chối tham số reasoning_effort
+
+
+def check_llm_response(resp):
+    """Nếu NVIDIA NIM trả lỗi HTTP thì ghi rõ lý do (vd: 402 hết credit, 422 sai tham số, 429 quá giới hạn) rồi ném lỗi."""
     if resp.status_code < 400:
         return
     reason = ""
@@ -350,42 +356,64 @@ def check_deepseek_response(resp):
         data = resp.json()
         if isinstance(data, dict):
             error = data.get("error")
-            reason = (error.get("message") if isinstance(error, dict) else None) \
+            reason = (error.get("message") if isinstance(error, dict) else error) \
                 or data.get("message") or data.get("detail") or ""
     except ValueError:
         pass
     # Thông báo lỗi của API là thông tin hệ thống (không chứa nội dung chat), cắt ngắn cho gọn
-    logging.error("DeepSeek HTTP %s: %s", resp.status_code, str(reason or resp.text)[:200])
+    logging.error("NVIDIA NIM HTTP %s: %s", resp.status_code, str(reason or resp.text)[:200])
     resp.raise_for_status()
 
 
-def call_deepseek(messages):
+def post_nim(payload):
+    """Gọi endpoint chat/completions của NVIDIA NIM (định dạng tương thích OpenAI)."""
+    headers = {
+        "Authorization": "Bearer {}".format(NVIDIA_API_KEY),
+        "Content-Type": "application/json",
+        "Accept": "application/json",
+    }
+    # (5s kết nối, 90s chờ phản hồi) - model có suy nghĩ nên chờ lâu hơn bình thường
+    return session.post(NVIDIA_URL, headers=headers, json=payload, timeout=(5, 90))
+
+
+def call_llm(messages):
     """
-    Gửi messages tới DeepSeek. Câu trả lời lỗi/vô nghĩa bị loại và thử lại 1 lần
-    với nhiệt độ thấp hơn. Lỗi HTTP/timeout sẽ ném exception cho vòng lặp chính xử lý.
+    Gửi messages tới NVIDIA NIM (GLM-5.3-Flash). Câu trả lời lỗi/vô nghĩa bị loại và thử lại 1 lần
+    với nhiệt độ thấp hơn và nhiều token hơn. Lỗi HTTP/timeout sẽ ném exception cho vòng lặp chính xử lý.
     """
     last_problem = "không rõ"
     for attempt in range(2):
         payload = {
-            "model": DEEPSEEK_MODEL,
+            "model": NVIDIA_MODEL,
             "messages": messages,
-            # Model V4 mặc định BẬT chế độ suy nghĩ: chậm, tốn token, bỏ qua temperature và
-            # dễ tiêu hết max_tokens vào phần suy nghĩ -> chat nhập vai cần tắt hẳn.
-            "thinking": {"type": "disabled"},
-            "temperature": 1.0 if attempt == 0 else 0.7,   # Lần thử lại hạ nhiệt độ cho ổn định
-            "max_tokens": 1000,
+            "temperature": 0.9 if attempt == 0 else 0.7,   # Tối đa 1.0 theo tài liệu; lần thử lại hạ xuống cho ổn định
+            # GLM-5.3-Flash LUÔN bật chế độ suy nghĩ và phần suy nghĩ cũng tính vào max_tokens, nên để rộng tay;
+            # lần thử lại tăng thêm 50% phòng khi phần suy nghĩ đã ăn hết ngân sách ở lần đầu.
+            "max_tokens": NVIDIA_MAX_TOKENS if attempt == 0 else NVIDIA_MAX_TOKENS * 3 // 2,
             "stream": False,
         }
-        headers = {
-            "Content-Type": "application/json",
-            "Authorization": "Bearer {}".format(DEEPSEEK_API_KEY),
-        }
+        # reasoning_effort (low/high/max, mặc định max) giới hạn mức suy nghĩ. Chat nhập vai chỉ cần "low" cho nhanh.
+        if NVIDIA_REASONING_EFFORT and nim_state["send_effort"]:
+            payload["reasoning_effort"] = NVIDIA_REASONING_EFFORT
 
-        # (5s kết nối, 60s chờ phản hồi) - quá hạn sẽ ném lỗi để vòng lặp chính xử lý
-        resp = session.post(DEEPSEEK_URL, headers=headers, json=payload, timeout=(5, 60))
-        check_deepseek_response(resp)
-        choice = resp.json()["choices"][0]
-        content = (choice["message"].get("content") or "").strip()
+        resp = post_nim(payload)
+
+        # Endpoint từ chối tham số lạ (HTTP 400/422 nhắc tới reasoning_effort): bỏ tham số và gọi lại
+        if resp.status_code in (400, 422) and "reasoning_effort" in resp.text:
+            nim_state["send_effort"] = False
+            logging.warning("NVIDIA NIM không nhận reasoning_effort, bỏ tham số này từ giờ")
+            payload.pop("reasoning_effort", None)
+            resp = post_nim(payload)
+
+        check_llm_response(resp)
+        data = resp.json()
+        choices = data.get("choices") if isinstance(data, dict) else None
+        if not choices:
+            raise ValueError("NVIDIA NIM trả về dữ liệu rỗng")
+
+        choice = choices[0]
+        content = ((choice.get("message") or {}).get("content") or "").strip()
+        content = THINK_BLOCK.sub("", content).strip()
 
         # Bị cắt vì hết token -> bỏ câu dở dang ở cuối
         if choice.get("finish_reason") == "length":
@@ -400,7 +428,7 @@ def call_deepseek(messages):
         logging.warning("Loại câu trả lời lỗi (%s), lần %s, dài %s ký tự", problem, attempt + 1, len(content))
 
     # Lỗi cả 2 lần -> ném exception: KHÔNG gửi, KHÔNG lưu vào bộ nhớ, vòng lặp chính sẽ thử lại
-    raise ValueError("DeepSeek trả lời lỗi 2 lần liền: {}".format(last_problem))
+    raise ValueError("NVIDIA NIM trả lời lỗi 2 lần liền: {}".format(last_problem))
 
 
 def build_context(history):
@@ -420,11 +448,11 @@ def with_reminder(text):
     return (text + "\n\n" + STYLE_REMINDER) if STYLE_REMINDER else text
 
 
-def ask_deepseek(user_text, history):
+def ask_llm(user_text, history):
     """Trả lời tin nhắn mới của chủ nhân."""
     messages = build_context(history)
     messages.append({"role": "user", "content": with_reminder(user_text)})
-    return call_deepseek(messages)
+    return call_llm(messages)
 
 
 def generate_proactive(history, idle_hours):
@@ -432,7 +460,7 @@ def generate_proactive(history, idle_hours):
     messages = build_context(history)
     instruction = PROACTIVE_INSTRUCTION.replace("{hours}", str(idle_hours))
     messages.append({"role": "user", "content": with_reminder(instruction)})
-    return call_deepseek(messages)
+    return call_llm(messages)
 
 
 # ============================================================
@@ -575,7 +603,7 @@ def media_blocked(kind):
 
 def media_note_error(kind, message):
     """Lưu lý do lỗi gần nhất của voice/ảnh để lệnh /media hiển thị (đã che khóa bí mật)."""
-    for secret in (TELEGRAM_BOT_TOKEN, DEEPSEEK_API_KEY, STATE_REPO_TOKEN, OPENROUTER_API_KEY):
+    for secret in (TELEGRAM_BOT_TOKEN, NVIDIA_API_KEY, STATE_REPO_TOKEN, OPENROUTER_API_KEY):
         if secret:
             message = message.replace(secret, "***")
     media_info[kind]["last_error"] = message[:160]
@@ -947,7 +975,7 @@ def handle_update(update):
     send_typing(chat_id)
 
     history = load_history()                       # Đọc bộ nhớ
-    reply = ask_deepseek(text, history)            # Gọi AI (lỗi sẽ ném exception ra ngoài)
+    reply = ask_llm(text, history)            # Gọi AI (lỗi sẽ ném exception ra ngoài)
     send_message(chat_id, reply)                   # Gửi trả lời về Telegram
 
     # Chỉ lưu vào bộ nhớ SAU KHI đã gửi thành công -> không bao giờ lưu nửa vời
@@ -993,7 +1021,7 @@ def main():
         name for name, value in (
             ("TELEGRAM_BOT_TOKEN", TELEGRAM_BOT_TOKEN),
             ("CHAT_ID", CHAT_ID),
-            ("DEEPSEEK_API_KEY", DEEPSEEK_API_KEY),
+            ("NVIDIA_API_KEY", NVIDIA_API_KEY),
             ("STATE_REPO", STATE_REPO),
             ("STATE_REPO_TOKEN", STATE_REPO_TOKEN),
         ) if not value
